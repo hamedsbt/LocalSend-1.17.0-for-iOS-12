@@ -10,7 +10,7 @@ permissions:
 jobs:
   build:
     name: Build unsigned iOS IPA
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
 
     steps:
@@ -83,6 +83,13 @@ jobs:
         run: |
           flutter pub get
 
+      - name: Check Apple build environment
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          flutter --version
+          
       - name: Build iOS application
         working-directory: localsend/app
         run: |
