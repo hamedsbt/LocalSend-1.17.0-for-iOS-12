@@ -89,7 +89,16 @@ jobs:
           sw_vers
           xcodebuild -version
           flutter --version
-          
+
+      - name: Resolve dependencies
+        working-directory: localsend/app
+        run: |
+          flutter pub get
+
+      # Keep the original deployment targets:
+      # Runner = iOS 12.0
+      # ShareExtension = iOS 16.0
+      
       - name: Build iOS application
         working-directory: localsend/app
         run: |
