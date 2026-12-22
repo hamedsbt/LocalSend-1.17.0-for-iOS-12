@@ -1,0 +1,128 @@
+
+name: Build LocalSend 1.17.0 for iOS 12
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned iOS IPA
+    runs-on: macos-14
+    timeout-minutes: 60
+
+    steps:
+      # Get the official source, pinned to v1.17.0.
+      - name: Checkout official LocalSend
+        uses: actions/checkout@v4
+        with:
+          repository: localsend/localsend
+          ref: v1.17.0
+          path: localsend
+
+      # Use the exact Flutter version specified by LocalSend.
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      # LocalSend uses Rust for its networking components.
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Install CocoaPods
+        run: |
+          pod --version || sudo gem install cocoapods
+
+      - name: Check build environment
+        run: |
+          flutter --version
+          rustc --version
+          cargo --version
+          pod --version
+          xcodebuild -version
+
+      # The original ShareExtension target is set to iOS 16.
+      # Lower it to iOS 12 for this legacy-device build.
+      - name: Patch ShareExtension deployment target
+        working-directory: localsend/app/ios
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          project = Path("Runner.xcodeproj/project.pbxproj")
+          content = project.read_text()
+
+          old = "IPHONEOS_DEPLOYMENT_TARGET = 16.0;"
+          count = content.count(old)
+
+          if count == 0:
+              raise SystemExit(
+                  "Expected iOS 16 deployment target not found"
+              )
+
+          project.write_text(
+              content.replace(
+                  old,
+                  "IPHONEOS_DEPLOYMENT_TARGET = 12.0;"
+              )
+          )
+
+          print(f"Patched {count} deployment target(s)")
+          PY
+
+      # Fetch Dart dependencies and build the iOS app.
+      - name: Resolve dependencies
+        working-directory: localsend/app
+        run: |
+          flutter pub get
+
+      - name: Build iOS application
+        working-directory: localsend/app
+        run: |
+          flutter build ios \
+            --release \
+            --no-codesign
+
+      # Package Runner.app into a conventional IPA.
+      - name: Create unsigned IPA
+        working-directory: localsend/app
+        run: |
+          set -e
+
+          APP="build/ios/iphoneos/Runner.app"
+
+          test -d "$APP"
+          test -f "$APP/Runner"
+
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          mkdir -p dist
+
+          ditto "$APP" \
+            "$RUNNER_TEMP/ipa/Payload/Runner.app"
+
+          cd "$RUNNER_TEMP/ipa"
+
+          zip -qry \
+            "$GITHUB_WORKSPACE/localsend/app/dist/LocalSend-1.17.0-iOS12-unsigned.ipa" \
+            Payload
+
+          cd "$GITHUB_WORKSPACE/localsend/app"
+
+          ls -lh dist/*.ipa
+          file "$APP/Runner"
+
+      # Save the IPA as a downloadable GitHub artifact.
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSend-1.17.0-iOS12-unsigned
+          path: localsend/app/dist/*.ipa
+          if-no-files-found: error
+          retention-days: 14
