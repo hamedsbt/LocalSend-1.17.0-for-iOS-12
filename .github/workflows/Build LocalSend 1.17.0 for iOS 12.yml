@@ -313,6 +313,15 @@ jobs:
           grep -n "IPHONEOS_DEPLOYMENT_TARGET" \
             Runner.xcodeproj/project.pbxproj
 
+      
+      - name: Clean CocoaPods integration
+        working-directory: localsend/app/ios
+        run: |
+          rm -rf Pods
+          rm -f Podfile.lock
+          pod install --repo-update
+
+      
       # 9. Build main iOS application without Apple signing
       - name: Build iOS application
         working-directory: localsend/app
