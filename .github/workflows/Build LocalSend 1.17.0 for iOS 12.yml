@@ -9,12 +9,12 @@ permissions:
 
 jobs:
   build:
-    name: Build unsigned iOS IPA
+    name: Build unsigned iOS 12 IPA
     runs-on: macos-15
     timeout-minutes: 60
 
     steps:
-      # Get the official source, pinned to v1.17.0.
+      # 1. Download official LocalSend source
       - name: Checkout official LocalSend
         uses: actions/checkout@v4
         with:
@@ -22,7 +22,7 @@ jobs:
           ref: v1.17.0
           path: localsend
 
-      # Use the exact Flutter version specified by LocalSend.
+      # 2. Install Flutter
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -30,84 +30,128 @@ jobs:
           channel: stable
           cache: true
 
-      # LocalSend uses Rust for its networking components.
+      # 3. Install Rust
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
 
+      # 4. Install CocoaPods
       - name: Install CocoaPods
         run: |
           pod --version || sudo gem install cocoapods
 
+      # 5. Check build environment
       - name: Check build environment
         run: |
+          uname -m
+          sw_vers
           flutter --version
           rustc --version
           cargo --version
           pod --version
           xcodebuild -version
 
-      # The original ShareExtension target is set to iOS 16.
-      # Lower it to iOS 12 for this legacy-device build.
-      - name: Patch ShareExtension deployment target
+      # 6. Resolve Flutter dependencies
+      - name: Resolve dependencies
+        working-directory: localsend/app
+        run: |
+          flutter pub get
+
+      # 7. Disable iOS ShareExtension.
+      # It requires iOS 14 APIs and is not needed
+      # for selecting and sending files inside LocalSend.
+      - name: Remove ShareExtension from Runner build
         working-directory: localsend/app/ios
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           project = Path("Runner.xcodeproj/project.pbxproj")
           content = project.read_text()
 
-          old = "IPHONEOS_DEPLOYMENT_TARGET = 16.0;"
-          count = content.count(old)
+          replacements = [
+              (
+                  "Runner build phase",
+                  "\t\t\t\t28D9F9AD29638D5E0028B96E /* Embed Foundation Extensions */,\n"
+              ),
+              (
+                  "Runner target dependency",
+                  "\t\t\t\t28D9F9AB29638D5E0028B96E /* PBXTargetDependency */,\n"
+              ),
+          ]
 
-          if count == 0:
-              raise SystemExit(
-                  "Expected iOS 16 deployment target not found"
-              )
+          for name, old in replacements:
+              count = content.count(old)
+              if count != 1:
+                  raise SystemExit(
+                      f"Expected exactly one {name}, found {count}"
+                  )
+              content = content.replace(old, "", 1)
+              print(f"Removed {name}")
 
-          project.write_text(
-              content.replace(
-                  old,
-                  "IPHONEOS_DEPLOYMENT_TARGET = 12.0;"
-              )
+          # Remove the ShareExtension embedding build phase.
+          patterns = [
+              (
+                  "ShareExtension embed build phase",
+                  r"\t\t28D9F9AD29638D5E0028B96E /\* Embed Foundation Extensions \*/ = \{\n.*?\n\t\t\};\n"
+              ),
+              (
+                  "ShareExtension target dependency object",
+                  r"\t\t28D9F9AB29638D5E0028B96E /\* PBXTargetDependency \*/ = \{\n.*?\n\t\t\};\n"
+              ),
+              (
+                  "ShareExtension embedded build file",
+                  r"\t\t28D9F9AC29638D5E0028B96E /\* ShareExtension\.appex in Embed Foundation Extensions \*/ = \{.*?\n"
+              ),
+          ]
+
+          for name, pattern in patterns:
+              content, count = re.subn(pattern, "", content, count=1)
+              if count != 1:
+                  raise SystemExit(
+                      f"Could not remove {name}: matched {count}"
+                  )
+              print(f"Removed {name}")
+
+          project.write_text(content)
+
+          # Verify Runner no longer references the extension.
+          runner_start = content.index(
+              "97C146ED1CF9000F007C117D /* Runner */ = {"
           )
+          runner_end = content.index(
+              "/* End PBXNativeTarget section */",
+              runner_start
+          )
+          runner = content[runner_start:runner_end]
 
-          print(f"Patched {count} deployment target(s)")
+          assert "28D9F9AB29638D5E0028B96E" not in runner
+          assert "28D9F9AD29638D5E0028B96E" not in runner
+
+          print("ShareExtension successfully detached from Runner.")
+          print("Original deployment targets preserved.")
           PY
 
-      # Fetch Dart dependencies and build the iOS app.
-      - name: Resolve dependencies
-        working-directory: localsend/app
+      # 8. Verify deployment target
+      - name: Verify iOS deployment targets
+        working-directory: localsend/app/ios
         run: |
-          flutter pub get
+          grep -n "IPHONEOS_DEPLOYMENT_TARGET" \
+            Runner.xcodeproj/project.pbxproj
 
-      - name: Check Apple build environment
-        run: |
-          uname -m
-          sw_vers
-          xcodebuild -version
-          flutter --version
-
-      - name: Resolve dependencies
-        working-directory: localsend/app
-        run: |
-          flutter pub get
-
-      # Keep the original deployment targets:
-      # Runner = iOS 12.0
-      # ShareExtension = iOS 16.0
-      
+      # 9. Build main iOS application without Apple signing
       - name: Build iOS application
         working-directory: localsend/app
         run: |
           flutter build ios \
             --release \
-            --no-codesign
+            --no-codesign \
+            --no-pub
 
-      # Package Runner.app into a conventional IPA.
-      - name: Create unsigned IPA
+      # 10. Verify application binary and Info.plist
+      - name: Verify iOS application
         working-directory: localsend/app
         run: |
           set -e
@@ -116,6 +160,32 @@ jobs:
 
           test -d "$APP"
           test -f "$APP/Runner"
+          test -f "$APP/Info.plist"
+
+          echo "Minimum iOS version:"
+          /usr/libexec/PlistBuddy \
+            -c "Print :MinimumOSVersion" \
+            "$APP/Info.plist"
+
+          echo "CPU architecture:"
+          file "$APP/Runner"
+          lipo -info "$APP/Runner"
+
+          echo "Checking ShareExtension is absent:"
+          if [ -d "$APP/PlugIns/ShareExtension.appex" ]; then
+            echo "ERROR: ShareExtension unexpectedly embedded"
+            exit 1
+          fi
+
+          echo "Application verification passed."
+
+      # 11. Package unsigned IPA
+      - name: Create unsigned IPA
+        working-directory: localsend/app
+        run: |
+          set -e
+
+          APP="build/ios/iphoneos/Runner.app"
 
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           mkdir -p dist
@@ -131,10 +201,13 @@ jobs:
 
           cd "$GITHUB_WORKSPACE/localsend/app"
 
+          echo "IPA created:"
           ls -lh dist/*.ipa
-          file "$APP/Runner"
 
-      # Save the IPA as a downloadable GitHub artifact.
+          echo "IPA contents:"
+          unzip -l dist/*.ipa | head -40
+
+      # 12. Upload artifact
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
