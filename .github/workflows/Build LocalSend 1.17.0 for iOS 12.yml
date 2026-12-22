@@ -58,6 +58,49 @@ jobs:
         run: |
           flutter pub get
 
+      # Remove the ShareExtension CocoaPods target.
+      - name: Remove ShareExtension from Podfile
+        working-directory: localsend/app/ios
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          podfile = Path("Podfile")
+          content = podfile.read_text()
+
+          start_marker = "# share_handler addition start"
+          end_marker = "# share_handler addition end"
+
+          if start_marker not in content:
+              raise SystemExit("ShareExtension start marker not found")
+
+          if end_marker not in content:
+              raise SystemExit("ShareExtension end marker not found")
+
+          start = content.index(start_marker)
+          end = content.index(end_marker, start)
+
+          # Remove the complete nested target block and its markers.
+          end = content.index("\n", end) + 1
+
+          content = content[:start] + content[end:]
+
+          if "target 'ShareExtension'" in content:
+              raise SystemExit("ShareExtension target still exists")
+
+          if 'target "ShareExtension"' in content:
+              raise SystemExit("ShareExtension target still exists")
+
+          podfile.write_text(content)
+
+          print("SUCCESS: Removed ShareExtension from Podfile.")
+          print("Runner CocoaPods integration preserved.")
+          PY
+
+          echo "Updated Podfile:"
+          cat Podfile
+
+          
       # 7. Disable iOS ShareExtension.
       # It requires iOS 14 APIs and is not needed
       # for selecting and sending files inside LocalSend.
