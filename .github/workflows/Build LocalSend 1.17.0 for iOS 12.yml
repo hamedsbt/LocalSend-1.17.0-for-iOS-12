@@ -231,6 +231,24 @@ jobs:
           PY
 
 
+      # Update CocoaPods specifications and resolve dependencies.
+      - name: Update CocoaPods specifications
+        working-directory: localsend/app/ios
+        run: |
+          set -e
+
+          echo "CocoaPods version:"
+          pod --version
+
+          echo "Updating CocoaPods specs..."
+          pod install --repo-update --verbose
+
+          echo "CocoaPods installation completed."
+
+          echo "Installed pod targets:"
+          grep -E "Pods-|share_handler" Podfile.lock || true
+
+      
       # 8. Verify deployment target
       - name: Verify iOS deployment targets
         working-directory: localsend/app/ios
