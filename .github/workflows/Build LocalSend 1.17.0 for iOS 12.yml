@@ -190,6 +190,20 @@ jobs:
             --no-codesign \
             --no-pub
 
+      - name: Remove embedded ShareExtension
+        working-directory: localsend/app
+        run: |
+          APP="build/ios/iphoneos/Runner.app"
+      
+          rm -rf "$APP/PlugIns/ShareExtension.appex"
+      
+          if [ -d "$APP/PlugIns/ShareExtension.appex" ]; then
+            echo "ERROR: ShareExtension still exists"
+            exit 1
+          fi
+      
+          echo "SUCCESS: ShareExtension removed."    
+      
       # 11. Verify application.
       - name: Verify iOS application
         working-directory: localsend/app
