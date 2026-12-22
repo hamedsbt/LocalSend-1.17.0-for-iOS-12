@@ -61,59 +61,102 @@ jobs:
       # 7. Disable iOS ShareExtension.
       # It requires iOS 14 APIs and is not needed
       # for selecting and sending files inside LocalSend.
+      
       - name: Remove ShareExtension from Runner build
         working-directory: localsend/app/ios
         run: |
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           project = Path("Runner.xcodeproj/project.pbxproj")
           content = project.read_text()
 
-          replacements = [
-              (
-                  "Runner build phase",
-                  "\t\t\t\t28D9F9AD29638D5E0028B96E /* Embed Foundation Extensions */,\n"
-              ),
-              (
-                  "Runner target dependency",
-                  "\t\t\t\t28D9F9AB29638D5E0028B96E /* PBXTargetDependency */,\n"
-              ),
+          def remove_reference(object_id):
+              global content
+
+              lines = content.splitlines(keepends=True)
+              matches = [
+                  i for i, line in enumerate(lines)
+                  if object_id in line and "= {" not in line
+              ]
+
+              if len(matches) != 1:
+                  raise SystemExit(
+                      f"{object_id}: expected one reference, "
+                      f"found {len(matches)}"
+                  )
+
+              lines.pop(matches[0])
+              content = "".join(lines)
+              print(f"Removed reference {object_id}")
+
+          def remove_object(object_id):
+              global content
+
+              lines = content.splitlines(keepends=True)
+
+              starts = [
+                  i for i, line in enumerate(lines)
+                  if line.lstrip().startswith(object_id + " ")
+                  and "= {" in line
+              ]
+
+              if len(starts) != 1:
+                  raise SystemExit(
+                      f"{object_id}: expected one object, "
+                      f"found {len(starts)}"
+                  )
+
+              start = starts[0]
+
+              # Find the closing object delimiter.
+              end = None
+              for i in range(start + 1, len(lines)):
+                  if lines[i].strip() == "};":
+                      end = i
+                      break
+
+              if end is None:
+                  raise SystemExit(
+                      f"{object_id}: closing delimiter not found"
+                  )
+
+              del lines[start:end + 1]
+              content = "".join(lines)
+
+              print(f"Removed object {object_id}")
+
+          # Remove references from Runner.
+          remove_reference("28D9F9AD29638D5E0028B96E")
+          remove_reference("28D9F9AB29638D5E0028B96E")
+
+          # Remove the extension embedding phase.
+          remove_object("28D9F9AD29638D5E0028B96E")
+
+          # Remove the Runner dependency object.
+          remove_object("28D9F9AB29638D5E0028B96E")
+
+          # Remove the extension proxy object.
+          remove_object("28D9F9AA29638D5E0028B96E")
+
+          # Remove the one-line embedded extension build file.
+          lines = content.splitlines(keepends=True)
+
+          matches = [
+              i for i, line in enumerate(lines)
+              if line.lstrip().startswith(
+                  "28D9F9AC29638D5E0028B96E "
+              )
           ]
 
-          for name, old in replacements:
-              count = content.count(old)
-              if count != 1:
-                  raise SystemExit(
-                      f"Expected exactly one {name}, found {count}"
-                  )
-              content = content.replace(old, "", 1)
-              print(f"Removed {name}")
+          if len(matches) != 1:
+              raise SystemExit(
+                  "Expected one embedded extension build file, "
+                  f"found {len(matches)}"
+              )
 
-          # Remove the ShareExtension embedding build phase.
-          patterns = [
-              (
-                  "ShareExtension embed build phase",
-                  r"\t\t28D9F9AD29638D5E0028B96E /\* Embed Foundation Extensions \*/ = \{\n.*?\n\t\t\};\n"
-              ),
-              (
-                  "ShareExtension target dependency object",
-                  r"\t\t28D9F9AB29638D5E0028B96E /\* PBXTargetDependency \*/ = \{\n.*?\n\t\t\};\n"
-              ),
-              (
-                  "ShareExtension embedded build file",
-                  r"\t\t28D9F9AC29638D5E0028B96E /\* ShareExtension\.appex in Embed Foundation Extensions \*/ = \{.*?\n"
-              ),
-          ]
-
-          for name, pattern in patterns:
-              content, count = re.subn(pattern, "", content, count=1)
-              if count != 1:
-                  raise SystemExit(
-                      f"Could not remove {name}: matched {count}"
-                  )
-              print(f"Removed {name}")
+          lines.pop(matches[0])
+          content = "".join(lines)
 
           project.write_text(content)
 
@@ -121,18 +164,29 @@ jobs:
           runner_start = content.index(
               "97C146ED1CF9000F007C117D /* Runner */ = {"
           )
+
           runner_end = content.index(
               "/* End PBXNativeTarget section */",
               runner_start
           )
+
           runner = content[runner_start:runner_end]
 
-          assert "28D9F9AB29638D5E0028B96E" not in runner
-          assert "28D9F9AD29638D5E0028B96E" not in runner
+          forbidden = [
+              "28D9F9AD29638D5E0028B96E",
+              "28D9F9AB29638D5E0028B96E",
+          ]
 
-          print("ShareExtension successfully detached from Runner.")
-          print("Original deployment targets preserved.")
+          for object_id in forbidden:
+              if object_id in runner:
+                  raise SystemExit(
+                      f"Runner still references {object_id}"
+                  )
+
+          print("SUCCESS: ShareExtension detached from Runner.")
+          print("Runner deployment target remains unchanged.")
           PY
+
 
       # 8. Verify deployment target
       - name: Verify iOS deployment targets
