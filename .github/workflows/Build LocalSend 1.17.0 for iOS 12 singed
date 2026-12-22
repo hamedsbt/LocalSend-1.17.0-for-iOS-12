@@ -1,0 +1,391 @@
+
+name: Build LocalSend 1.17.0 for iOS 12 (Fake-Signed)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'localsend-1.17.0-ios12-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build iOS 12 compatible IPA
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
+      # 1. Checkout this repository (release destination)
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+
+      # 2. Checkout official LocalSend v1.17.0
+      - name: Checkout official LocalSend
+        uses: actions/checkout@v4
+        with:
+          repository: localsend/localsend
+          ref: v1.17.0
+          path: localsend
+          submodules: recursive
+
+      # 3. Install Flutter 3.24.5
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      # 4. Install Rust
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      # 5. Install CocoaPods
+      - name: Setup CocoaPods
+        run: |
+          if ! command -v pod >/dev/null 2>&1; then
+            sudo gem install cocoapods
+          fi
+          pod --version
+
+      # 6. Check build environment
+      - name: Check build environment
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          flutter --version
+          rustc --version
+          cargo --version
+          pod --version
+
+      # 7. Resolve Flutter dependencies
+      - name: Resolve Flutter dependencies
+        working-directory: localsend/app
+        run: |
+          flutter pub get
+
+      # 8. Restore share_handler plugin symlink
+      - name: Restore share_handler plugin symlink
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          metadata = Path(".flutter-plugins-dependencies")
+
+          if not metadata.is_file():
+              raise SystemExit("Flutter plugin metadata is missing.")
+
+          data = json.loads(metadata.read_text())
+          plugins = data.get("plugins", {}).get("ios", [])
+
+          plugin = next(
+              (
+                  item for item in plugins
+                  if item.get("name") == "share_handler_ios"
+              ),
+              None,
+          )
+
+          if plugin is None:
+              raise SystemExit("share_handler_ios was not found.")
+
+          source = Path(plugin["path"]).resolve()
+          models = source / "ios" / "Models"
+
+          if not models.is_dir():
+              raise SystemExit(f"Models directory missing: {models}")
+
+          podspecs = list(models.glob("*.podspec"))
+
+          if not podspecs:
+              raise SystemExit("Models CocoaPods specification missing.")
+
+          link = Path("ios/.symlinks/plugins/share_handler_ios")
+          link.parent.mkdir(parents=True, exist_ok=True)
+
+          if link.is_symlink():
+              link.unlink()
+          elif link.exists():
+              raise SystemExit(f"Unexpected existing path: {link}")
+
+          link.symlink_to(source, target_is_directory=True)
+
+          if not (link / "ios" / "Models").is_dir():
+              raise SystemExit("Plugin symlink verification failed.")
+
+          print("Plugin source:", source)
+          print("Models directory:", models)
+          print("Podspec:", podspecs[0])
+          print("Plugin symlink successfully restored.")
+          PY
+
+      # 9. Verify original iOS deployment targets
+      - name: Verify iOS configuration
+        working-directory: localsend/app/ios
+        run: |
+          set -euo pipefail
+
+          PROJECT="Runner.xcodeproj/project.pbxproj"
+
+          grep -q 'IPHONEOS_DEPLOYMENT_TARGET = 12.0;' "$PROJECT"
+          grep -q 'IPHONEOS_DEPLOYMENT_TARGET = 16.0;' "$PROJECT"
+
+          grep -q '28D9F9A129638D5E0028B96E' "$PROJECT"
+          grep -q 'ShareExtension' "$PROJECT"
+
+          echo "Runner iOS 12 configuration verified."
+          echo "ShareExtension target configuration verified."
+
+      # 10. Install CocoaPods dependencies
+      - name: Install CocoaPods dependencies
+        working-directory: localsend/app/ios
+        run: |
+          set -euo pipefail
+
+          test -d .symlinks/plugins/share_handler_ios/ios/Models
+
+          pod install --repo-update
+
+          echo "CocoaPods installation successful."
+
+      # 11. Build iOS application
+      - name: Build iOS application
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          flutter build ios \
+            --release \
+            --no-codesign \
+            --no-pub
+
+      # 12. Remove iOS 16 ShareExtension
+      - name: Remove incompatible ShareExtension
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          APP="build/ios/iphoneos/Runner.app"
+
+          test -d "$APP"
+
+          rm -rf "$APP/PlugIns/ShareExtension.appex"
+
+          if [ -d "$APP/PlugIns/ShareExtension.appex" ]; then
+            echo "ERROR: ShareExtension still exists."
+            exit 1
+          fi
+
+          echo "ShareExtension removed."
+          echo "Main application preserved."
+
+      # 13. Verify built application
+      - name: Verify iOS application
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          APP="build/ios/iphoneos/Runner.app"
+
+          test -d "$APP"
+          test -f "$APP/Runner"
+          test -f "$APP/Info.plist"
+
+          echo "Bundle identifier:"
+
+          /usr/libexec/PlistBuddy \
+            -c "Print :CFBundleIdentifier" \
+            "$APP/Info.plist"
+
+          echo "Minimum iOS version:"
+
+          /usr/libexec/PlistBuddy \
+            -c "Print :MinimumOSVersion" \
+            "$APP/Info.plist"
+
+          MINIMUM_IOS=$(
+            /usr/libexec/PlistBuddy \
+              -c "Print :MinimumOSVersion" \
+              "$APP/Info.plist"
+          )
+
+          if [ "$MINIMUM_IOS" != "12.0" ]; then
+            echo "ERROR: Expected iOS 12.0."
+            exit 1
+          fi
+
+          echo "Binary architecture:"
+          file "$APP/Runner"
+          lipo -info "$APP/Runner"
+
+          echo "Application verification successful."
+
+      # 14. Install ldid and fake-sign the application
+      - name: Fake-sign application and embedded binaries
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          APP="build/ios/iphoneos/Runner.app"
+
+          test -d "$APP"
+          test -f "$APP/Runner"
+
+          brew install ldid
+
+          # Create application entitlements.
+          cat > "$RUNNER_TEMP/entitlements.plist" <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+              <key>application-identifier</key>
+              <string>org.localsend.localsendApp</string>
+              <key>get-task-allow</key>
+              <true/>
+          </dict>
+          </plist>
+          EOF
+
+          # Sign every embedded Mach-O binary first.
+          # The main Runner executable is signed separately last.
+
+          find "$APP" -type f -print0 |
+          while IFS= read -r -d '' BINARY; do
+
+            if [ "$BINARY" = "$APP/Runner" ]; then
+              continue
+            fi
+
+            if file "$BINARY" | grep -q "Mach-O"; then
+              echo "Signing: $BINARY"
+              ldid -S "$BINARY"
+            fi
+
+          done
+
+          # Sign main executable with application entitlements.
+          echo "Signing main Runner executable..."
+
+          ldid -S"$RUNNER_TEMP/entitlements.plist" \
+            "$APP/Runner"
+
+          # Verify application entitlements.
+          ldid -e "$APP/Runner" \
+            > "$RUNNER_TEMP/signed-entitlements.plist"
+
+          grep -q \
+            "org.localsend.localsendApp" \
+            "$RUNNER_TEMP/signed-entitlements.plist"
+
+          grep -q \
+            "application-identifier" \
+            "$RUNNER_TEMP/signed-entitlements.plist"
+
+          echo "Application identifier entitlement verified."
+
+          # Verify all embedded Mach-O binaries are signed.
+          find "$APP" -type f -print0 |
+          while IFS= read -r -d '' BINARY; do
+
+            if file "$BINARY" | grep -q "Mach-O"; then
+
+              if ! ldid -e "$BINARY" >/dev/null 2>&1; then
+                echo "ERROR: Unsigned binary: $BINARY"
+                exit 1
+              fi
+
+            fi
+
+          done
+
+          echo "All embedded Mach-O signatures verified."
+
+      # 15. Package IPA
+      - name: Create IPA
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          APP="build/ios/iphoneos/Runner.app"
+
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          mkdir -p dist
+
+          ditto \
+            "$APP" \
+            "$RUNNER_TEMP/ipa/Payload/Runner.app"
+
+          cd "$RUNNER_TEMP/ipa"
+
+          IPA="$GITHUB_WORKSPACE/localsend/app/dist/LocalSend-1.17.0-iOS12-fakesigned.ipa"
+
+          zip -qry "$IPA" Payload
+
+          echo "IPA created:"
+          ls -lh "$IPA"
+
+          echo "Testing IPA archive:"
+          unzip -t "$IPA"
+
+          # Verify the packaged executable entitlements.
+          mkdir -p "$RUNNER_TEMP/verify"
+
+          unzip -q "$IPA" -d "$RUNNER_TEMP/verify"
+
+          ldid -e \
+            "$RUNNER_TEMP/verify/Payload/Runner.app/Runner" \
+            > "$RUNNER_TEMP/final-entitlements.plist"
+
+          grep -q \
+            "org.localsend.localsendApp" \
+            "$RUNNER_TEMP/final-entitlements.plist"
+
+          echo "Final packaged IPA verified."
+
+      # 16. Generate SHA256 checksum
+      - name: Generate SHA256 checksum
+        working-directory: localsend/app
+        run: |
+          set -euo pipefail
+
+          cd dist
+
+          shasum -a 256 \
+            LocalSend-1.17.0-iOS12-fakesigned.ipa \
+            > SHA256SUMS.txt
+
+          cat SHA256SUMS.txt
+
+      # 17. Upload build artifact
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LocalSend-1.17.0-iOS12-fakesigned
+          path: |
+            localsend/app/dist/*.ipa
+            localsend/app/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      # 18. Publish GitHub Release
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          name: LocalSend 1.17.0 for iOS 12 (Fake-Signed)
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            localsend/app/dist/LocalSend-1.17.0-iOS12-fakesigned.ipa
+            localsend/app/dist/SHA256SUMS.txt
