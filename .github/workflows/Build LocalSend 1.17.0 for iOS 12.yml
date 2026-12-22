@@ -101,6 +101,63 @@ jobs:
           cat Podfile
 
           
+      - name: Restore share_handler models dependency
+        working-directory: localsend/app/ios
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          podfile = Path("Podfile")
+          content = podfile.read_text()
+
+          marker = "flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))"
+
+          declaration = """  # Required by share_handler_ios, without ShareExtension.
+            pod 'share_handler_ios_models',
+              :path => '.symlinks/plugins/share_handler_ios/ios/Models'
+          """
+
+          if "pod 'share_handler_ios_models'" in content:
+              print("Models dependency already declared.")
+          else:
+              if marker not in content:
+                  raise SystemExit(
+                      "Could not locate Runner Flutter pods declaration"
+                  )
+
+              content = content.replace(
+                  marker,
+                  marker + "\n\n" + declaration.rstrip(),
+                  1
+              )
+
+              podfile.write_text(content)
+              print("Restored local models dependency.")
+
+          models_path = Path(
+              ".symlinks/plugins/share_handler_ios/ios/Models"
+          )
+
+          if not models_path.is_dir():
+              raise SystemExit(
+                  f"Models directory missing: {models_path}"
+              )
+
+          podspecs = list(models_path.glob("*.podspec"))
+
+          if not podspecs:
+              raise SystemExit(
+                  "No local models podspec found."
+              )
+
+          print("Found local podspec:", podspecs[0])
+          print("SUCCESS: Runner dependency restored.")
+          PY
+
+          echo "Final Podfile:"
+          cat Podfile
+
+          
       # 7. Disable iOS ShareExtension.
       # It requires iOS 14 APIs and is not needed
       # for selecting and sending files inside LocalSend.
